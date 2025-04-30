@@ -4,6 +4,8 @@ from torchvision import transforms
 from PIL import Image
 import pickle
 import os
+import numpy as np
+import matplotlib.pyplot as plt
 
 # Set device: try MPS on M1 Macs, else CPU
 device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
@@ -19,8 +21,8 @@ if not os.path.exists(vocab_path):
 with open(vocab_path, "rb") as f:
     vocab = pickle.load(f)
 
-# Import your model architecture
-from model import EncoderCNN, CaptionTransformer, ImageCaptioningModel
+# Import your model architecture from the fixed file
+from fixed_model import EncoderCNN, CaptionTransformer, ImageCaptioningModel, generate_caption
 
 # Initialize and load the model
 encoder = EncoderCNN(embed_size=512)
@@ -37,43 +39,15 @@ model.to(device)
 model.eval()
 
 # Define image transform matching your training preprocessing
+# Updated to match validation preprocessing from training
 transform = transforms.Compose([
-    transforms.Resize((224, 224)),
+    transforms.Resize((256, 256)),
+    transforms.CenterCrop(224),
     transforms.ToTensor(),
-    transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+    # Keep normalization if your model was trained with it, 
+    # otherwise comment it out
+    # transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
 ])
-
-# Define a caption generation function
-def generate_caption(model, image, vocab, max_len=20):
-    """
-    Generates a caption for a single image using the trained image captioning model.
-    
-    Args:
-        model (nn.Module): The trained image captioning model.
-        image (Tensor): The input image tensor of shape [1, 3, H, W].
-        vocab (Vocabulary): Vocabulary object containing stoi and itos mappings.
-        max_len (int): Maximum number of tokens to generate.
-        
-    Returns:
-        List[str]: The generated caption as a list of word tokens, including <SOS> and <EOS>.
-    """
-    model.eval()
-    with torch.no_grad():
-        # prepare image
-        img_features = model.encoder(image)
-        tokens = [vocab.stoi["<SOS>"]]
-        for _ in range(max_len):
-            # prepare current sequence
-            tgt_seq = torch.tensor(tokens).unsqueeze(1).to(device)
-            output_logits = model.decoder(tgt_seq, img_features)
-            next_token_logits = output_logits[-1, 0, :]
-            next_token = next_token_logits.argmax().item()
-            tokens.append(next_token)
-            if next_token == vocab.stoi["<EOS>"]:
-                break
-    model.train()
-    caption_words = [vocab.itos[token] for token in tokens]
-    return caption_words
 
 def caption_image(image: Image.Image):
     """
@@ -86,16 +60,48 @@ def caption_image(image: Image.Image):
     caption = [t for t in tokens if t not in ['<SOS>', '<EOS>', '<PAD>']]
     return ' '.join(caption)
 
+# Function to display tensor as image for debugging
+def display_tensor_image(tensor):
+    # Move tensor to CPU for visualization
+    tensor = tensor.cpu()
+    
+    if tensor.shape[0] == 1:  # If batch size is 1
+        tensor = tensor.squeeze(0)
+    
+    # Denormalize if needed
+    if tensor.min() < 0:
+        tensor = tensor * torch.tensor([0.229, 0.224, 0.225], device='cpu').view(3, 1, 1) + \
+                 torch.tensor([0.485, 0.456, 0.406], device='cpu').view(3, 1, 1)
+    
+    # Convert to numpy and transpose
+    img_np = tensor.detach().numpy().transpose(1, 2, 0)
+    
+    # Clip values to be in valid range [0, 1]
+    img_np = np.clip(img_np, 0, 1)
+    
+    return img_np
+
 # Streamlit UI
 st.title("🎨 Image Captioning Demo")
 uploaded_file = st.file_uploader("Upload an image", type=["jpg", "jpeg", "png"])
 
+# Debug option
+show_processed = st.checkbox("Show processed image")
+
 if uploaded_file:
-    image = Image.open(uploaded_file).convert("RGB")
-    st.image(image, caption="Uploaded Image", use_column_width=True)
+    original_image = Image.open(uploaded_file).convert("RGB")
+    st.image(original_image, caption="Original Uploaded Image", use_column_width=True)
+    
+    # Process the image and optionally show it
+    img_tensor = transform(original_image).unsqueeze(0).to(device)
+    
+    if show_processed:
+        processed_img = display_tensor_image(img_tensor)
+        st.image(processed_img, caption="Processed Image (as seen by model)", use_column_width=True)
+    
     st.write("\nGenerating caption...")
     try:
-        caption = caption_image(image)
+        caption = caption_image(original_image)
         st.success(f"**Caption:** {caption}")
     except Exception as e:
         st.error(f"Error generating caption: {e}")

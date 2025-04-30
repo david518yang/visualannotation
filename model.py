@@ -6,7 +6,7 @@ import math
 class EncoderCNN(nn.Module):
     def __init__(self, embed_size=512):
         super().__init__()
-        resnet = models.resnet50(pretrained=True)
+        resnet = models.resnet50(weights="IMAGENET1K_V2" if hasattr(models, "IMAGENET1K_V2") else True)
         # remove final pooling and fully connected layers
         self.cnn_backbone = nn.Sequential(*list(resnet.children())[:-2])
         self.conv = nn.Conv2d(2048, embed_size, kernel_size=1)
@@ -56,10 +56,56 @@ class ImageCaptioningModel(nn.Module):
         output_logits = self.decoder(tgt_input, img_features)
         return output_logits
 
+def generate_caption(model, image, vocab, max_len=20):
+    """
+    Generates a caption for a single image using the trained image captioning model.
+    
+    Args:
+        model (nn.Module): The trained image captioning model.
+        image (Tensor): The input image tensor of shape [1, 3, H, W].
+        vocab (Vocabulary): Vocabulary object containing stoi and itos mappings.
+        max_len (int): Maximum number of tokens to generate.
+        
+    Returns:
+        List[str]: The generated caption as a list of word tokens, including <SOS> and <EOS>.
+    """
+    device = next(model.parameters()).device
+    model.eval()
+    with torch.no_grad():
+        # prepare image
+        img_features = model.encoder(image)
+        tokens = [vocab.stoi["<SOS>"]]
+        for _ in range(max_len):
+            # prepare current sequence
+            tgt_seq = torch.tensor(tokens).unsqueeze(1).to(device)
+            output_logits = model.decoder(tgt_seq, img_features)
+            next_token_logits = output_logits[-1, 0, :]
+            next_token = next_token_logits.argmax().item()
+            tokens.append(next_token)
+            if next_token == vocab.stoi["<EOS>"]:
+                break
+    caption_words = [vocab.itos[token] for token in tokens]
+    return caption_words
+
+# For backward compatibility
+class DecoderRNN(CaptionTransformer):
+    """Wrapper class for backward compatibility"""
+    def __init__(self, embed_size=512, hidden_size=512, vocab_size=1000, num_layers=1):
+        super().__init__(
+            vocab_size=vocab_size,
+            d_model=embed_size,
+            num_heads=8,
+            num_layers=num_layers,
+            dim_feedforward=hidden_size
+        )
+
 if __name__ == '__main__':
     # Example instantiation (ensure `vocab` is defined or imported)
-    from vocab import vocab  # adjust as needed
-    encoder = EncoderCNN(embed_size=512)
-    decoder = CaptionTransformer(vocab_size=len(vocab), d_model=512)
-    model = ImageCaptioningModel(encoder, decoder)
-    print(model)
+    try:
+        from vocab import vocab  # adjust as needed
+        encoder = EncoderCNN(embed_size=512)
+        decoder = CaptionTransformer(vocab_size=len(vocab), d_model=512)
+        model = ImageCaptioningModel(encoder, decoder)
+        print(model)
+    except ImportError:
+        print("Vocabulary not found. This is expected during module import.")
