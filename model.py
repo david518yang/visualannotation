@@ -1,111 +1,270 @@
+import math
 import torch
 import torch.nn as nn
 import torchvision.models as models
-import math
 
 class EncoderCNN(nn.Module):
-    def __init__(self, embed_size=512):
+    """CNN-based encoder that extracts spatial visual features from images."""
+    
+    def __init__(self, embed_size=512, freeze_backbone=True, layers_to_unfreeze=0):
         super().__init__()
-        resnet = models.resnet50(weights="IMAGENET1K_V2" if hasattr(models, "IMAGENET1K_V2") else True)
+        resnet = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
+        
         # remove final pooling and fully connected layers
         self.cnn_backbone = nn.Sequential(*list(resnet.children())[:-2])
+        
+        # add projection layer to get desired embedding size
         self.conv = nn.Conv2d(2048, embed_size, kernel_size=1)
-        # freeze backbone layers
-        for param in self.cnn_backbone.parameters():
-            param.requires_grad = False
+        
+        # freeze backbone parameters if param says
+        if freeze_backbone:
+            for param in self.cnn_backbone.parameters():
+                param.requires_grad = False
+                
+            if layers_to_unfreeze > 0:
+                layers = list(self.cnn_backbone.children())
+                for i in range(min(layers_to_unfreeze, len(layers))):
+                    layer_idx = len(layers) - 1 - i
+                    for param in layers[layer_idx].parameters():
+                        param.requires_grad = True
 
     def forward(self, images):
-        feat_map = self.cnn_backbone(images)
-        emb_map = self.conv(feat_map)
+        """
+        Extract visual features from images.
+        
+        Args:
+            images: Batch of images [B, 3, H, W]
+            
+        Returns:
+            features: Sequence of visual features [S, B, embed_size]
+        """
+        # feature map from CNN backbone
+        feat_map = self.cnn_backbone(images)  # [B, 2048, H', W']
+        
+        # project to embedding dimension
+        emb_map = self.conv(feat_map)  # [B, embed_size, H', W']
+        
+        # reshape to sequence of features
         B, D, H, W = emb_map.shape
-        # flatten spatial dims and permute to [sequence, batch, embed_size]
-        features = emb_map.view(B, D, H * W).permute(2, 0, 1)
+        features = emb_map.view(B, D, H * W).permute(2, 0, 1)  # [H'*W', B, embed_size]
+        
         return features
 
 class CaptionTransformer(nn.Module):
-    def __init__(self, vocab_size, d_model=512, num_heads=8, num_layers=6,
-                 dim_feedforward=2048, dropout=0.1, max_seq_length=100):
+    """Transformer-based decoder for generating captions from image features."""
+    
+    def __init__(
+        self, 
+        vocab_size, 
+        d_model=512, 
+        nhead=8, 
+        num_layers=6,
+        dim_feedforward=2048, 
+        dropout=0.1, 
+        max_len=100
+    ):
         super().__init__()
+        
         self.d_model = d_model
-        self.max_seq_length = max_seq_length
+        self.max_len = max_len
+        
+        # token embedding layer
         self.token_emb = nn.Embedding(vocab_size, d_model)
-        self.pos_emb = nn.Parameter(torch.zeros(max_seq_length, 1, d_model))
-        decoder_layer = nn.TransformerDecoderLayer(d_model, num_heads, dim_feedforward, dropout)
-        self.transformer_decoder = nn.TransformerDecoder(decoder_layer, num_layers)
+        
+        # positional encoding (learnable)
+        self.pos_emb = nn.Parameter(torch.zeros(max_len, 1, d_model))
+        
+        # transformer decoder layers
+        decoder_layer = nn.TransformerDecoderLayer(
+            d_model=d_model,
+            nhead=nhead,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout,
+            batch_first=False
+        )
+        
+        self.transformer_decoder = nn.TransformerDecoder(
+            decoder_layer=decoder_layer,
+            num_layers=num_layers
+        )
+        
+        # output projection to vocabulary
         self.output_proj = nn.Linear(d_model, vocab_size)
+        
+        # initialize params
+        self._init_parameters()
+        
+    def _init_parameters(self):
+        """Initialize model parameters."""
+        for p in self.parameters():
+            if p.dim() > 1:
+                nn.init.xavier_uniform_(p)
 
     def forward(self, tgt_sequence, img_memory):
-        seq_len, batch_size = tgt_sequence.shape
+        """
+        Perform transformer decoding.
+        
+        Args:
+            tgt_sequence: Input token sequence [T, B]
+            img_memory: Encoded image features [S, B, D]
+            
+        Returns:
+            logits: Output logits [T, B, vocab_size]
+        """
+        seq_len = tgt_sequence.shape[0]
+        
+        # embed tokens and add positional encoding
         tgt_emb = self.token_emb(tgt_sequence) * math.sqrt(self.d_model)
         tgt_emb = tgt_emb + self.pos_emb[:seq_len]
-        tgt_mask = nn.Transformer().generate_square_subsequent_mask(seq_len).to(tgt_sequence.device)
-        decoded = self.transformer_decoder(tgt_emb, img_memory, tgt_mask=tgt_mask)
+        
+        # causal mask
+        tgt_mask = nn.Transformer.generate_square_subsequent_mask(seq_len).to(tgt_sequence.device)
+        
+        # decode
+        decoded = self.transformer_decoder(
+            tgt=tgt_emb,
+            memory=img_memory,
+            tgt_mask=tgt_mask
+        )
+        
+        # project to vocabulary
         logits = self.output_proj(decoded)
+        
         return logits
 
 class ImageCaptioningModel(nn.Module):
+    """End-to-end image captioning model."""
+    
     def __init__(self, encoder, decoder):
         super().__init__()
         self.encoder = encoder
         self.decoder = decoder
 
     def forward(self, images, captions):
-        img_features = self.encoder(images)    # [S, batch, embed_size]
-        # remove last token (<EOS>) for decoder input
-        tgt_input = captions[:, :-1].t()       # [T, batch]
-        output_logits = self.decoder(tgt_input, img_features)
-        return output_logits
-
-def generate_caption(model, image, vocab, max_len=20):
-    """
-    Generates a caption for a single image using the trained image captioning model.
-    
-    Args:
-        model (nn.Module): The trained image captioning model.
-        image (Tensor): The input image tensor of shape [1, 3, H, W].
-        vocab (Vocabulary): Vocabulary object containing stoi and itos mappings.
-        max_len (int): Maximum number of tokens to generate.
+        """
+        Forward pass for training.
         
-    Returns:
-        List[str]: The generated caption as a list of word tokens, including <SOS> and <EOS>.
-    """
-    device = next(model.parameters()).device
-    model.eval()
-    with torch.no_grad():
-        # prepare image
-        img_features = model.encoder(image)
-        tokens = [vocab.stoi["<SOS>"]]
-        for _ in range(max_len):
-            # prepare current sequence
-            tgt_seq = torch.tensor(tokens).unsqueeze(1).to(device)
-            output_logits = model.decoder(tgt_seq, img_features)
-            next_token_logits = output_logits[-1, 0, :]
-            next_token = next_token_logits.argmax().item()
-            tokens.append(next_token)
-            if next_token == vocab.stoi["<EOS>"]:
-                break
-    caption_words = [vocab.itos[token] for token in tokens]
-    return caption_words
-
-# For backward compatibility
-class DecoderRNN(CaptionTransformer):
-    """Wrapper class for backward compatibility"""
-    def __init__(self, embed_size=512, hidden_size=512, vocab_size=1000, num_layers=1):
-        super().__init__(
-            vocab_size=vocab_size,
-            d_model=embed_size,
-            num_heads=8,
-            num_layers=num_layers,
-            dim_feedforward=hidden_size
-        )
-
-if __name__ == '__main__':
-    # Example instantiation (ensure `vocab` is defined or imported)
-    try:
-        from vocab import vocab  # adjust as needed
-        encoder = EncoderCNN(embed_size=512)
-        decoder = CaptionTransformer(vocab_size=len(vocab), d_model=512)
-        model = ImageCaptioningModel(encoder, decoder)
-        print(model)
-    except ImportError:
-        print("Vocabulary not found. This is expected during module import.")
+        Args:
+            images: Batch of images [B, 3, H, W]
+            captions: Target captions [B, T]
+            
+        Returns:
+            logits: Output logits [T-1, B, vocab_size]
+        """
+        # extract image features
+        img_features = self.encoder(images)  # [S, B, embed_size]
+        
+        # prepare target sequence for decoder (remove last token)
+        tgt_input = captions[:, :-1].t()  # [T-1, B]
+        
+        # generate logits
+        output_logits = self.decoder(tgt_input, img_features)
+        
+        return output_logits
+    
+    def generate(self, image, vocab, max_len=20, beam_size=5, temperature=1.0):
+        """
+        Generate caption for a single image.
+        
+        Args:
+            image: Image tensor [1, 3, H, W]
+            vocab: Vocabulary object
+            max_len: Maximum caption length
+            beam_size: Size of beam for beam search (1 for greedy)
+            temperature: Sampling temperature (lower = more deterministic)
+            
+        Returns:
+            caption: List of tokens
+        """
+        self.eval()
+        
+        with torch.no_grad():
+            # get image features
+            img_features = self.encoder(image)  # [S, 1, embed_size]
+            
+            # initialize with <SOS> token
+            sos_idx = vocab.stoi["<SOS>"]
+            eos_idx = vocab.stoi["<EOS>"]
+            
+            if beam_size <= 1:
+                # greedy search
+                curr_tokens = [sos_idx]
+                
+                for _ in range(max_len - 1):
+                    # convert tokens to tensor
+                    curr_tensor = torch.LongTensor(curr_tokens).unsqueeze(1).to(image.device)
+                    
+                    # get next token prediction
+                    logits = self.decoder(curr_tensor, img_features)
+                    next_token_logits = logits[-1, 0, :]
+                    
+                    if temperature <= 0:
+                        # greedy selection
+                        next_token = next_token_logits.argmax().item()
+                    else:
+                        # sample with temperature
+                        probs = torch.softmax(next_token_logits / temperature, dim=0)
+                        next_token = torch.multinomial(probs, 1).item()
+                    
+                    # add to caption
+                    curr_tokens.append(next_token)
+                    
+                    # stop if EOS
+                    if next_token == eos_idx:
+                        break
+                        
+                return [vocab.itos[idx] for idx in curr_tokens]
+                
+            else:
+                # beam search
+                beam = [(torch.tensor([[sos_idx]], device=image.device), 0.0)]
+                complete_seqs = []
+                
+                for _ in range(max_len - 1):
+                    candidates = []
+                    
+                    for seq_tensor, score in beam:
+                        # check if sequence ended
+                        if seq_tensor[0, -1].item() == eos_idx:
+                            complete_seqs.append((seq_tensor, score))
+                            continue
+                            
+                        # get predictions
+                        logits = self.decoder(seq_tensor.t(), img_features)
+                        next_logits = logits[-1, 0, :]
+                        
+                        # top k candidates
+                        if temperature <= 0:
+                            log_probs = torch.log_softmax(next_logits, dim=0)
+                        else:
+                            # apply temperature
+                            log_probs = torch.log_softmax(next_logits / temperature, dim=0)
+                            
+                        topk_probs, topk_idx = log_probs.topk(beam_size)
+                        
+                        # create new candidates
+                        for i in range(beam_size):
+                            new_seq = torch.cat([
+                                seq_tensor, 
+                                torch.tensor([[topk_idx[i].item()]], device=image.device)
+                            ], dim=1)
+                            new_score = score + topk_probs[i].item()
+                            candidates.append((new_seq, new_score))
+                    
+                    # keep top beam_size candidates
+                    candidates.sort(key=lambda x: x[1], reverse=True)
+                    beam = candidates[:beam_size]
+                    
+                    # early stopping if all beams ended
+                    if all(seq[0, -1].item() == eos_idx for seq, _ in beam):
+                        complete_seqs = beam
+                        break
+                        
+                # add remaining non-complete sequences
+                complete_seqs.extend(beam)
+                
+                # get sequence with best score
+                best_seq, _ = max(complete_seqs, key=lambda x: x[1])
+                tokens = [vocab.itos[idx] for idx in best_seq.squeeze().tolist()]
+                
+                return tokens
