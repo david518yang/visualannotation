@@ -17,5 +17,6 @@ Run train.py to create a model and vocab file.
 
 ## Evaluation
 
-Run evaluate.py to receive the BLEU and CIDEr scores of the model.
+Run evaluate.py to receive the BLEU and CIDEr scores of the model. 
+By default, the code will evaluate the model in https://huggingface.co/Law47/ImageCaptioningModel/tree/main, but the path can be changed if to the model you have stored locally.
 Alternatively, run generate.py to create an image called predictions.png where the generated captions can be evaluated by a human.
