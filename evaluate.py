@@ -9,6 +9,7 @@ from model import EncoderCNN, CaptionTransformer, ImageCaptioningModel
 from data_utils import Vocabulary, get_transforms
 from torchvision.datasets import CocoCaptions
 from torch.utils.data import DataLoader
+from huggingface_hub import hf_hub_download
 
 #Calculates the BLEU and CIDEr score of a given model
 def evaluate_model(model_path, vocab_path, coco_img_folder, coco_ann_file, num_samples):
@@ -44,8 +45,8 @@ def evaluate_model(model_path, vocab_path, coco_img_folder, coco_ann_file, num_s
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate a pretrained image captioning model.")
-    parser.add_argument("--model_path", type=str, default="caption_model.pt", help="Path to the pretrained model.")
-    parser.add_argument("--vocab_path", type=str, default="vocab.pkl", help="Path to the vocabulary file.")
+    parser.add_argument("--model_path", type=str, default=hf_hub_download(repo_id="Law47/ImageCaptioningModel", filename="caption_model.pt"), help="Path to the pretrained model.")
+    parser.add_argument("--vocab_path", type=str, default=hf_hub_download(repo_id="Law47/ImageCaptioningModel", filename="vocab.pkl"), help="Path to the vocabulary file.")
     parser.add_argument("--coco_img_folder", type=str, required=True, help="Path to the COCO image folder.")
     parser.add_argument("--coco_ann_file", type=str, required=True, help="Path to the COCO annotation file.")
     parser.add_argument("--num_samples", type=int, default=100, help="Number of data points to evaluate.")
