@@ -45,8 +45,8 @@ def evaluate_model(model_path, vocab_path, coco_img_folder, coco_ann_file, num_s
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate a pretrained image captioning model.")
-    parser.add_argument("--model_path", type=str, default=hf_hub_download(repo_id="Law47/ImageCaptioningModel", filename="caption_model.pt"), help="Path to the pretrained model.")
-    parser.add_argument("--vocab_path", type=str, default=hf_hub_download(repo_id="Law47/ImageCaptioningModel", filename="vocab.pkl"), help="Path to the vocabulary file.")
+    parser.add_argument("--model_path", type=str, default=hf_hub_download(repo_id="NLPCaptioningProject/ImageCaptioningModel", filename="caption_model.pt"), help="Path to the pretrained model.")
+    parser.add_argument("--vocab_path", type=str, default=hf_hub_download(repo_id="NLPCaptioningProject/ImageCaptioningModel", filename="vocab.pkl"), help="Path to the vocabulary file.")
     parser.add_argument("--coco_img_folder", type=str, required=True, help="Path to the COCO image folder.")
     parser.add_argument("--coco_ann_file", type=str, required=True, help="Path to the COCO annotation file.")
     parser.add_argument("--num_samples", type=int, default=100, help="Number of data points to evaluate.")
