@@ -217,54 +217,79 @@ class ImageCaptioningModel(nn.Module):
                 
             else:
                 # beam search
-                beam = [(torch.tensor([[sos_idx]], device=image.device), 0.0)]
-                complete_seqs = []
+                beam = [(torch.tensor([[sos_idx]], device=image.device), 0.0)]  # List of (sequence_tensor, score)
+                complete_seqs = []  # List of (sequence_tensor, score)
                 
+                active_beams = beam_size # Keep track of active beams to potentially reduce k in topk
+
                 for _ in range(max_len - 1):
                     candidates = []
                     
                     for seq_tensor, score in beam:
                         # check if sequence ended
                         if seq_tensor[0, -1].item() == eos_idx:
-                            complete_seqs.append((seq_tensor, score))
+                            # Normalize score by length (optional, but good practice)
+                            normalized_score = score / seq_tensor.shape[1] 
+                            complete_seqs.append((seq_tensor, normalized_score))
+                            active_beams = max(1, active_beams -1) # Reduce active beams if one completed
                             continue
                             
                         # get predictions
-                        logits = self.decoder(seq_tensor.t(), img_features)
-                        next_logits = logits[-1, 0, :]
+                        # Ensure seq_tensor is correctly shaped for the decoder [T, B]
+                        # Current seq_tensor is [1, Current_Seq_Len], so .t() makes it [Current_Seq_Len, 1]
+                        logits = self.decoder(seq_tensor.t(), img_features) 
+                        next_logits = logits[-1, 0, :] # Logits for the last token in the sequence
                         
-                        # top k candidates
+                        # top k candidates (use current active_beams for k)
                         if temperature <= 0:
                             log_probs = torch.log_softmax(next_logits, dim=0)
                         else:
                             # apply temperature
                             log_probs = torch.log_softmax(next_logits / temperature, dim=0)
                             
-                        topk_probs, topk_idx = log_probs.topk(beam_size)
+                        # topk_probs are log_probs, topk_idx are indices
+                        topk_log_probs, topk_idx = log_probs.topk(min(beam_size, active_beams)) 
                         
                         # create new candidates
-                        for i in range(beam_size):
+                        for i in range(topk_log_probs.size(0)): # Iterate up to actual number of top k found
                             new_seq = torch.cat([
                                 seq_tensor, 
                                 torch.tensor([[topk_idx[i].item()]], device=image.device)
                             ], dim=1)
-                            new_score = score + topk_probs[i].item()
+                            # New score is sum of log_probs
+                            new_score = score + topk_log_probs[i].item() 
                             candidates.append((new_seq, new_score))
                     
-                    # keep top beam_size candidates
+                    if not candidates: # No more candidates to expand
+                        break
+
+                    # sort candidates by score and select top beam_size
                     candidates.sort(key=lambda x: x[1], reverse=True)
                     beam = candidates[:beam_size]
                     
-                    # early stopping if all beams ended
-                    if all(seq[0, -1].item() == eos_idx for seq, _ in beam):
-                        complete_seqs = beam
+                    # If all remaining beams are complete, can break early
+                    if all(b[0][0, -1].item() == eos_idx for b in beam):
+                        for seq_tensor, score in beam:
+                            if not any(torch.equal(seq_tensor, cs[0]) for cs in complete_seqs): # Avoid duplicates
+                                normalized_score = score / seq_tensor.shape[1]
+                                complete_seqs.append((seq_tensor, normalized_score))
                         break
-                        
-                # add remaining non-complete sequences
-                complete_seqs.extend(beam)
+
+
+                # After loop, if no complete sequences, use the current beams
+                if not complete_seqs:
+                    # Normalize scores for current beams as well
+                    for seq_tensor, score in beam:
+                        normalized_score = score / seq_tensor.shape[1]
+                        complete_seqs.append((seq_tensor, normalized_score))
                 
-                # get sequence with best score
-                best_seq, _ = max(complete_seqs, key=lambda x: x[1])
-                tokens = [vocab.itos[idx] for idx in best_seq.squeeze().tolist()]
+                # Sort all collected sequences (completed or from final beam) by score
+                complete_seqs.sort(key=lambda x: x[1], reverse=True)
                 
-                return tokens
+                # Convert to list of (list of tokens, score)
+                results = []
+                for seq_tensor, score in complete_seqs:
+                    tokens = [vocab.itos[idx] for idx in seq_tensor[0].tolist()]
+                    results.append((tokens, score))
+                
+                return results # Return all sorted beams
