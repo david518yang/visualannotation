@@ -2,6 +2,8 @@
 
 This repository contains code for an NLP project that trains an image captioning model.
 
+A hosted demo of this model can be found on [this HuggingFace Space](https://huggingface.co/spaces/davidyang5/VisualAnnotation)
+
 ## Installation
 
 ```bash
