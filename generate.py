@@ -11,6 +11,7 @@ from torchvision.datasets import CocoCaptions
 import matplotlib.gridspec as gridspec
 import os
 from tqdm import tqdm
+from huggingface_hub import hf_hub_download
 
 from model import EncoderCNN, CaptionTransformer, ImageCaptioningModel
 from data_utils import Vocabulary, get_transforms
@@ -18,12 +19,14 @@ from data_utils import Vocabulary, get_transforms
 def main():
     parser = argparse.ArgumentParser(description="Generate Image Captions")
     
-    parser.add_argument("--model_path", type=str, required=True, 
-                        help="Path to trained model")
-    parser.add_argument("--vocab_path", type=str, default="vocab.pkl",
-                        help="Path to vocabulary file")
+    parser.add_argument("--model_path", type=str, 
+                        help="Path to trained model. If not provided, will use Hugging Face model.")
+    parser.add_argument("--vocab_path", type=str,
+                        help="Path to vocabulary file. If not provided, will use Hugging Face vocabulary.")
+    parser.add_argument("--use_hf_model", action="store_true",
+                        help="Use the model hosted on Hugging Face")
     
-    parser.add_argument("--sample_img_dir", type=str, default="coco_sample/images",
+    parser.add_argument("--sample_img_dir", type=str, required=True,
                         help="Path to sample images directory")
     parser.add_argument("--sample_ann_file", type=str, default="coco_sample/captions_val_sample.json",
                         help="Path to sample annotations JSON file (only used if --sample_img_dir is coco_sample/images)")
@@ -34,17 +37,28 @@ def main():
                         help="Beam size for beam search")
     parser.add_argument("--temperature", type=float, default=1.0,
                         help="Sampling temperature")
-    parser.add_argument("--output", type=str, default="predictions.png",
-                        help="Path to save output image")
+    parser.add_argument("--output", type=str,
+                        help="Path to save output image. If not provided, will use predictions_hf.png for HF model or predictions.png for local model")
     
     args = parser.parse_args()
+    
+    # Set default output filename based on model source
+    if args.output is None:
+        args.output = "predictions_hf.png" if args.use_hf_model else "predictions.png"
+    
+    # Set default model and vocab paths if using Hugging Face
+    if args.use_hf_model:
+        args.model_path = hf_hub_download(repo_id="Law47/ImageCaptioningModel", filename="caption_model.pt")
+        args.vocab_path = hf_hub_download(repo_id="Law47/ImageCaptioningModel", filename="vocab.pkl")
+    elif not args.model_path or not args.vocab_path:
+        parser.error("Both --model_path and --vocab_path are required when not using Hugging Face model")
     
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     
     try:
         vocab = Vocabulary.load(args.vocab_path)
-        print(f"Loaded vocabulary with {len(vocab)} tokens")
+        print(f"Loaded vocabulary with {len(vocab)} tokens from {'Hugging Face' if args.use_hf_model else 'local file'}")
     except Exception as e:
         print(f"Error loading vocabulary: {e}")
         return
@@ -57,7 +71,7 @@ def main():
         model.load_state_dict(torch.load(args.model_path, map_location=device))
         model = model.to(device)
         model.eval()
-        print(f"Model loaded from {args.model_path}")
+        print(f"Model loaded from {'Hugging Face' if args.use_hf_model else args.model_path}")
     except Exception as e:
         print(f"Error loading model: {e}")
         return
