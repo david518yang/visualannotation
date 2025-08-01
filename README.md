@@ -7,8 +7,8 @@ A hosted demo of this model can be found on [this HuggingFace Space](https://hug
 ## Installation
 
 ```bash
-git clone https://github.com/LMU-CMSI-Korpusik/projects-david-lawrence
-cd projects-david-lawrence
+git clone https://github.com/david518yang/visualannotation
+cd visualannotation
 pip install -r requirements.txt
 ```
 
